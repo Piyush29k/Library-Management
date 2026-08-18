@@ -1,0 +1,14 @@
+{
+  "name": "smart-library-management",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Smart Library Management System with MongoDB Atlas persistence.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "mongodb": "^6.21.0"
+  }
+}
