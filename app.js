@@ -166,13 +166,20 @@ function normalizeState(data) {
 
 function saveState() {
   const snapshot = JSON.parse(JSON.stringify(state));
-  saveQueue = saveQueue
-    .then(() => window.LibraryDatabase.save(snapshot))
+  const operation = saveQueue.then(() => window.LibraryDatabase.save(snapshot));
+  saveQueue = operation.catch(() => {});
+
+  return operation
+    .then(() => true)
     .catch((error) => {
       console.error("Could not save library data.", error);
-      toast("Database save failed.", "error");
+      toast(`Database save failed: ${databaseErrorMessage(error)}`, "error");
+      return false;
     });
-  return saveQueue;
+}
+
+function databaseErrorMessage(error) {
+  return error?.message || "Check MongoDB connection.";
 }
 
 function showAuthTab(tabName) {
@@ -1008,12 +1015,17 @@ function handleTransactionAction(event) {
   }
 }
 
-function handleSettingsSubmit(event) {
+async function handleSettingsSubmit(event) {
   event.preventDefault();
   if (!isAdmin()) return;
 
   const username = $("#setting-username").value.trim();
   const nextPassword = $("#setting-password").value;
+  if (!username) {
+    toast("Username is required.", "error");
+    return;
+  }
+
   const duplicate = state.users.some((user) => (
     user.username.toLowerCase() === username.toLowerCase() && user.id !== activeUser.id
   ));
@@ -1024,27 +1036,49 @@ function handleSettingsSubmit(event) {
   }
 
   const adminUser = state.users.find((user) => user.id === activeUser.id) || state.users.find((user) => user.role === "admin");
-  adminUser.username = username;
-  if (nextPassword) {
-    adminUser.password = nextPassword;
+  if (!adminUser) {
+    toast("Admin account not found.", "error");
+    return;
   }
 
+  const previousUsers = state.users;
+  const previousSettings = state.settings;
+  const previousActiveUser = activeUser;
+  const updatedAdminUser = {
+    ...adminUser,
+    username,
+    password: nextPassword || adminUser.password
+  };
+
+  state.users = state.users.map((user) => user.id === adminUser.id ? updatedAdminUser : user);
   state.settings = {
     ...state.settings,
     libraryName: $("#setting-library-name").value.trim(),
     fineRate: Number($("#setting-fine-rate").value),
     defaultLoanDays: Number($("#setting-loan-days").value),
-    username: adminUser.username,
-    password: adminUser.password
+    username: updatedAdminUser.username,
+    password: updatedAdminUser.password
   };
-  activeUser = adminUser;
-  setSessionUser(adminUser);
-  saveState();
+  activeUser = updatedAdminUser;
+
+  const saved = await saveState();
+  if (!saved) {
+    state.users = previousUsers;
+    state.settings = previousSettings;
+    activeUser = previousActiveUser;
+    if (activeUser) {
+      setSessionUser(activeUser);
+    }
+    renderAll();
+    return;
+  }
+
+  setSessionUser(updatedAdminUser);
   renderAll();
   toast("Settings saved.", "success");
 }
 
-function handleStudentSettingsSubmit(event) {
+async function handleStudentSettingsSubmit(event) {
   event.preventDefault();
   if (isAdmin()) return;
 
@@ -1054,23 +1088,48 @@ function handleStudentSettingsSubmit(event) {
   const email = $("#student-setting-email").value.trim();
   const nextPassword = $("#student-setting-password").value;
 
-  user.name = name;
-  user.email = email;
-  if (nextPassword) {
-    user.password = nextPassword;
+  if (!user) {
+    toast("Student account not found.", "error");
+    return;
   }
 
-  if (member) {
-    member.name = name;
-    member.email = email;
-    member.phone = $("#student-setting-phone").value.trim();
-    member.department = $("#student-setting-department").value.trim();
-    member.semester = $("#student-setting-semester").value ? Number($("#student-setting-semester").value) : "";
+  const previousUsers = state.users;
+  const previousMembers = state.members;
+  const previousActiveUser = activeUser;
+  const updatedUser = {
+    ...user,
+    name,
+    email,
+    password: nextPassword || user.password
+  };
+
+  state.users = state.users.map((item) => item.id === user.id ? updatedUser : item);
+  state.members = state.members.map((item) => {
+    if (!member || item.id !== member.id) return item;
+    return {
+      ...item,
+      name,
+      email,
+      phone: $("#student-setting-phone").value.trim(),
+      department: $("#student-setting-department").value.trim(),
+      semester: $("#student-setting-semester").value ? Number($("#student-setting-semester").value) : ""
+    };
+  });
+  activeUser = updatedUser;
+
+  const saved = await saveState();
+  if (!saved) {
+    state.users = previousUsers;
+    state.members = previousMembers;
+    activeUser = previousActiveUser;
+    if (activeUser) {
+      setSessionUser(activeUser);
+    }
+    renderAll();
+    return;
   }
 
-  activeUser = user;
-  setSessionUser(user);
-  saveState();
+  setSessionUser(updatedUser);
   renderAll();
   toast("Profile saved.", "success");
 }

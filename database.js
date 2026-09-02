@@ -12,6 +12,19 @@
     }
   }
 
+  async function apiError(response) {
+    try {
+      const payload = await response.json();
+      if (payload?.error) {
+        return new Error(payload.error);
+      }
+    } catch (error) {
+      // Fall back to the status code below when the response is not JSON.
+    }
+
+    return new Error(`MongoDB API returned ${response.status}`);
+  }
+
   async function load(defaultState, normalizeState) {
     assertRemoteApiAvailable();
 
@@ -20,7 +33,7 @@
     });
 
     if (!response.ok) {
-      throw new Error(`MongoDB API returned ${response.status}`);
+      throw await apiError(response);
     }
 
     const payload = await response.json();
@@ -41,7 +54,7 @@
     });
 
     if (!response.ok) {
-      throw new Error(`MongoDB API returned ${response.status}`);
+      throw await apiError(response);
     }
 
     activeBackend = "mongodb";

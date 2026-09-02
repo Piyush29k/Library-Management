@@ -29,8 +29,10 @@ const PORT = parsePort(process.env.PORT, 8000);
 const MONGODB_URI = resolveMongoUri();
 const DB_NAME = process.env.MONGODB_DB_NAME || inferDatabaseName(MONGODB_URI) || "library_management";
 const COLLECTION_NAME = process.env.MONGODB_COLLECTION || "library_state";
+const MONGODB_UNAVAILABLE_MESSAGE = "MongoDB is unavailable. Check Atlas credentials, IP access, and network access.";
 
 let client;
+let clientConnection;
 
 function loadEnvironmentFile(filePath) {
   if (!fs.existsSync(filePath)) {
@@ -104,16 +106,31 @@ function inferDatabaseName(uri) {
   }
 }
 
-async function getCollection() {
-  if (!MONGODB_URI) {
-    const error = new Error("Missing MONGODB_URI. Copy .env.example to .env and set your Atlas connection string.");
-    error.statusCode = 503;
-    error.publicMessage = "MongoDB is not configured. Add MONGODB_URI to .env.";
-    throw error;
+function withMongoUnavailableMessage(error) {
+  error.statusCode = 503;
+  error.publicMessage = MONGODB_UNAVAILABLE_MESSAGE;
+  return error;
+}
+
+function isMongoError(error) {
+  return Boolean(
+    error?.name?.startsWith("Mongo")
+    || error?.errorLabelSet
+    || error?.reason
+  );
+}
+
+function toPublicError(error) {
+  if (error?.publicMessage) {
+    return error;
   }
 
-  if (!client) {
-    client = new MongoClient(MONGODB_URI, {
+  return isMongoError(error) ? withMongoUnavailableMessage(error) : error;
+}
+
+async function connectClient() {
+  if (!clientConnection) {
+    const nextClient = new MongoClient(MONGODB_URI, {
       connectTimeoutMS: 10000,
       serverSelectionTimeoutMS: 10000,
       socketTimeoutMS: 20000,
@@ -124,20 +141,44 @@ async function getCollection() {
       }
     });
 
-    try {
-      await client.connect();
-    } catch (error) {
-      try {
-        await client.close();
-      } catch (closeError) {
-        console.warn("Could not close failed MongoDB client.", closeError.message);
-      }
+    clientConnection = nextClient.connect()
+      .then(() => {
+        client = nextClient;
+        return client;
+      })
+      .catch(async (error) => {
+        try {
+          await nextClient.close();
+        } catch (closeError) {
+          if (closeError.name !== "MongoTopologyClosedError") {
+            console.warn("Could not close failed MongoDB client.", closeError.message);
+          }
+        }
 
-      client = null;
-      error.statusCode = 503;
-      error.publicMessage = "MongoDB is unavailable. Check Atlas credentials, IP access, and network access.";
-      throw error;
-    }
+        if (client === nextClient) {
+          client = null;
+        }
+
+        throw withMongoUnavailableMessage(error);
+      })
+      .finally(() => {
+        clientConnection = null;
+      });
+  }
+
+  return clientConnection;
+}
+
+async function getCollection() {
+  if (!MONGODB_URI) {
+    const error = new Error("Missing MONGODB_URI. Copy .env.example to .env and set your Atlas connection string.");
+    error.statusCode = 503;
+    error.publicMessage = "MongoDB is not configured. Add MONGODB_URI to .env.";
+    throw error;
+  }
+
+  if (!client) {
+    await connectClient();
   }
 
   return client.db(DB_NAME).collection(COLLECTION_NAME);
@@ -200,10 +241,11 @@ async function handleApiRequest(request, response, pathname) {
         collection: COLLECTION_NAME
       });
     } catch (error) {
-      console.warn(error.publicMessage || "MongoDB health check failed.");
-      sendJson(response, error.statusCode || 503, {
+      const publicError = toPublicError(error);
+      console.warn(publicError.publicMessage || "MongoDB health check failed.");
+      sendJson(response, publicError.statusCode || 503, {
         ok: false,
-        error: error.publicMessage || "MongoDB is unavailable."
+        error: publicError.publicMessage || "MongoDB is unavailable."
       });
     }
     return;
@@ -350,13 +392,14 @@ async function start() {
 
   const server = http.createServer((request, response) => {
     handleRequest(request, response).catch((error) => {
-      if (error.publicMessage) {
-        console.warn(error.publicMessage);
+      const publicError = toPublicError(error);
+      if (publicError.publicMessage) {
+        console.warn(publicError.publicMessage);
       } else {
-        console.error(error);
+        console.error(publicError);
       }
-      const statusCode = error.statusCode || 500;
-      const message = error.publicMessage || (statusCode >= 500 ? "Server error." : error.message || "Request failed.");
+      const statusCode = publicError.statusCode || 500;
+      const message = publicError.publicMessage || (statusCode >= 500 ? "Server error." : publicError.message || "Request failed.");
       sendJson(response, statusCode, { error: message });
     });
   });
